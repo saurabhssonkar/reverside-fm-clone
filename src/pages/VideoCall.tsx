@@ -46,6 +46,10 @@ const VideoCall = () => {
   const deviceRef = useRef(null);
   const mediaRecorderRef = useRef(null);
   const recordedChunksRef = useRef([]);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const audioProducerRef = useRef<any>(null);
+  const videoProducerRef = useRef<any>(null);
+  const [isScreenSharing, setIsScreenSharing] = useState(false);
 
 
   const [socket, setSocket] = useState(null);
@@ -149,6 +153,7 @@ const [cameraEnabled, setCameraEnabled] = useState(true);
     };
 
     const stream = await navigator.mediaDevices.getUserMedia(constraints);
+    localStreamRef.current = stream;
 
     // Attach to video element only if video is enabled
     if (cameraEnabled && localVideoRef.current) {
@@ -247,6 +252,8 @@ const [cameraEnabled, setCameraEnabled] = useState(true);
     console.log("saurabhcheck")
     const audioProd = await transport.produce(audioParamsRef.current);
     const videoProd = await transport.produce(videoParamsRef.current);
+    audioProducerRef.current = audioProd;
+    videoProducerRef.current = videoProd;
     setAudioProducer(audioProd);
     setVideoProducer(videoProd);
   };
@@ -365,12 +372,69 @@ const [cameraEnabled, setCameraEnabled] = useState(true);
   const jeffVideoSrc = "https://images.unsplash.com/photo-1488590528505-98d2b5aba04b?auto=format&fit=crop&w=800&q=80";
   const lauraVideoSrc = "https://images.unsplash.com/photo-1581091226825-a6a2a5aee158?auto=format&fit=crop&w=800&q=80";
 
-  const handleToggleMic = () => setMicEnabled(!micEnabled);
-  const handleToggleVideo = () => setVideoEnabled(!videoEnabled);
-  const handleToggleRecord = () => setIsRecording(!isRecording);
+  const handleToggleMic = () => {
+    const next = !micEnabled;
+    setMicEnabled(next);
+    localStreamRef.current?.getAudioTracks().forEach(t => { t.enabled = next; });
+    if (next) audioProducerRef.current?.resume();
+    else audioProducerRef.current?.pause();
+  };
+
+  const handleToggleVideo = () => {
+    const next = !videoEnabled;
+    setVideoEnabled(next);
+    localStreamRef.current?.getVideoTracks().forEach(t => { t.enabled = next; });
+    if (next) videoProducerRef.current?.resume();
+    else videoProducerRef.current?.pause();
+  };
+
+  const handleToggleRecord = () => {
+    const recorder = mediaRecorderRef.current;
+    if (!recorder) return;
+    if (!isRecording && recorder.state === 'inactive') {
+      recorder.start(1000);
+      setIsRecording(true);
+    } else if (isRecording && recorder.state !== 'inactive') {
+      recorder.stop();
+      setIsRecording(false);
+    }
+  };
 
   const handleLeave = () => {
-    alert("Leave meeting");
+    if (mediaRecorderRef.current?.state !== 'inactive') mediaRecorderRef.current?.stop();
+    localStreamRef.current?.getTracks().forEach(t => t.stop());
+    socketRef.current?.disconnect();
+    window.location.href = '/';
+  };
+
+  const handleToggleShare = async () => {
+    if (isScreenSharing) {
+      // Revert to camera
+      const cameraTrack = localStreamRef.current?.getVideoTracks()[0];
+      if (cameraTrack) await videoProducerRef.current?.replaceTrack({ track: cameraTrack });
+      if (localVideoRef.current && localStreamRef.current) {
+        localVideoRef.current.srcObject = localStreamRef.current;
+      }
+      setIsScreenSharing(false);
+    } else {
+      try {
+        const screenStream = await (navigator.mediaDevices as any).getDisplayMedia({ video: true, audio: false });
+        const screenTrack = screenStream.getVideoTracks()[0];
+        await videoProducerRef.current?.replaceTrack({ track: screenTrack });
+        if (localVideoRef.current) localVideoRef.current.srcObject = new MediaStream([screenTrack]);
+        setIsScreenSharing(true);
+        screenTrack.onended = async () => {
+          const cameraTrack = localStreamRef.current?.getVideoTracks()[0];
+          if (cameraTrack) await videoProducerRef.current?.replaceTrack({ track: cameraTrack });
+          if (localVideoRef.current && localStreamRef.current) {
+            localVideoRef.current.srcObject = localStreamRef.current;
+          }
+          setIsScreenSharing(false);
+        };
+      } catch (err) {
+        console.error('Screen share failed:', err);
+      }
+    }
   };
 
   return (
@@ -413,11 +477,10 @@ const [cameraEnabled, setCameraEnabled] = useState(true);
             micEnabled={micEnabled}
             videoEnabled={videoEnabled}
             isRecording={isRecording}
+            isScreenSharing={isScreenSharing}
             onToggleMic={handleToggleMic}
             onToggleVideo={handleToggleVideo}
-            onToggleSettings={() => alert("Settings")}
-            onToggleShare={() => alert("Share screen")}
-            onToggleSpeaker={() => alert("Speaker settings")}
+            onToggleShare={handleToggleShare}
             onLeave={handleLeave}
             onRecord={handleToggleRecord}
             isMobile={isMobile}
